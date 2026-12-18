@@ -38,17 +38,44 @@ jobs:
 
       - name: Download Lichess games for training
         run: |
+          set -euo pipefail
           echo "Downloading grandmaster games..."
-          curl -sL \
-            "https://lichess.org/games/export/DrNykterstein?max=2000&evals=false&clocks=false&perfType=blitz,rapid,classical" \
-            -H "Accept: application/x-chess-pgn" -o games.pgn
-          curl -sL \
-            "https://lichess.org/games/export/hikaru?max=1000&evals=false&clocks=false&perfType=blitz" \
-            -H "Accept: application/x-chess-pgn" >> games.pgn
-          curl -sL \
-            "https://lichess.org/games/export/alireza2003?max=1000&evals=false&clocks=false&perfType=blitz" \
-            -H "Accept: application/x-chess-pgn" >> games.pgn
-          echo "Games: $(grep -c '^\[Event' games.pgn || echo 0)"
+          : > games.pgn
+          total_games=0
+
+          while read -r username max_games perf_types; do
+            [ -n "$username" ] || continue
+            pgn_file="games-${username}.pgn"
+            url="https://lichess.org/api/games/user/${username}?max=${max_games}&evals=false&clocks=false&perfType=${perf_types}"
+
+            if curl --fail --show-error --silent --location \
+              --retry 3 --retry-all-errors --retry-delay 5 \
+              --connect-timeout 20 --max-time 180 \
+              -H "Accept: application/x-chess-pgn" \
+              -H "User-Agent: MindMove-NNUE-Trainer/1.0 (https://github.com/Pawanraje-kadam/MindMove)" \
+              "$url" -o "$pgn_file"; then
+              game_count="$(grep -c '^\[Event ' "$pgn_file" || true)"
+              if [ "$game_count" -gt 0 ]; then
+                cat "$pgn_file" >> games.pgn
+                total_games=$((total_games + game_count))
+                echo "Downloaded ${game_count} games for ${username}"
+              else
+                echo "::warning::Lichess returned no PGN games for ${username}"
+              fi
+            else
+              echo "::warning::Could not download games for ${username}"
+            fi
+          done <<'SOURCES'
+          DrNykterstein 2000 blitz,rapid,classical
+          hikaru 1000 blitz
+          alireza2003 1000 blitz
+          SOURCES
+
+          if [ "$total_games" -eq 0 ]; then
+            echo "::error::Lichess returned no usable PGN games; NNUE training cannot continue"
+            exit 1
+          fi
+          echo "Total games downloaded: ${total_games}"
 
       - name: Run NNUE trainer
         run: node scripts/train-nnue.mjs games.pgn 10 public/weights.bin
